@@ -1,0 +1,109 @@
+# Official first-party reusable template: //gitslice/templates/codeintel-scip-ts
+# Generates and uploads TypeScript/JavaScript SCIP code intelligence inside
+# Gitslice's curated Node.js 22 container with zero user tokens or secrets.
+version: 2
+kind: template
+description: Generate and upload a TypeScript/JavaScript SCIP code intelligence index with zero user tokens (Node.js runtime)
+inputs:
+  indexer:
+    type: choice
+    description: SCIP indexer to run (defaults to typescript via @sourcegraph/scip-typescript)
+    options: [typescript, python, custom]
+    default: typescript
+  slice:
+    type: string
+    description: Optional target slice (account/slice); leave empty to auto-resolve from the workflow's folder
+    default: ""
+    pattern: "^(|[A-Za-z0-9_-]+[/:][A-Za-z0-9_-]+)$"
+  workdir:
+    type: string
+    description: Relative working directory within the checked-out folder to index
+    default: "."
+  path_prefix:
+    type: string
+    description: Optional sub-root path prefix within the slice for monorepo subprojects
+    default: ""
+  scip_args:
+    type: string
+    description: Optional extra space-separated flags passed to the SCIP indexer
+    default: ""
+  command:
+    type: string
+    description: Custom shell command that generates scip_file (required when indexer is custom)
+    default: ""
+  install_command:
+    type: string
+    description: Optional dependency install command before indexing (e.g. npm ci or pnpm install --frozen-lockfile)
+    default: ""
+  scip_file:
+    type: string
+    description: Relative path to the generated .scip file (used when indexer is custom)
+    default: index.scip
+  indexer_version:
+    type: string
+    description: npm package version tag for the SCIP indexer (pinned to 0.6.2 by default)
+    default: 0.6.2
+    pattern: "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"
+  full_index:
+    type: boolean
+    description: Force a full TypeScript SCIP rebuild instead of an incremental monorepo delta
+    default: "false"
+  workspace_mode:
+    type: choice
+    description: Project layout mode (auto detects pnpm/npm/yarn monorepo workspaces vs single root tsconfig)
+    options: [auto, single, monorepo]
+    default: auto
+  exclude_tests:
+    type: boolean
+    description: Exclude test file globs when generating temporary per-workspace tsconfigs in monorepo mode
+    default: "false"
+  node_heap_mb:
+    type: string
+    description: Optional Node.js --max-old-space-size heap limit in MiB for scip-typescript (e.g. 4096)
+    default: ""
+    pattern: "^(|[1-9][0-9]{2,4})$"
+  max_delta_packages:
+    type: string
+    description: Maximum affected monorepo packages for an incremental delta before falling back to a full rebuild
+    default: "6"
+    pattern: "^[1-9][0-9]{0,2}$"
+  server_addr:
+    type: string
+    description: Gitslice server address (only used when invoked outside a Gitslice workflow run)
+    default: api.gitslice.io:443
+  gs_bin:
+    type: string
+    description: Optional path to a gs CLI binary (only used when invoked outside a Gitslice workflow run)
+    default: ""
+outputs:
+  index_id:
+    description: Staged or uploaded SCIP index ID
+  slice:
+    description: Resolved target slice handle
+  commit_id:
+    description: Indexed commit ID
+  indexer_name:
+    description: SCIP indexer name
+  document_count:
+    description: Number of indexed documents
+  symbol_count:
+    description: Number of indexed symbols
+  occurrence_count:
+    description: Number of indexed symbol occurrences
+  mode:
+    description: Execution mode (full, delta, delete_only, or noop)
+network: [registry.npmjs.org]
+capabilities: [codeintel_publish]
+timeout: 15m
+retry:
+  max_attempts: 2
+  on: [infra, network]
+runs_on: hosted
+bash:
+  runtime: node
+  size: standard-1
+  checkout: folder
+  caches:
+    - key: "codeintel-scip-ts-tool-v1"
+      paths: ["/home/runner/.cache/codeintel-scip-ts"]
+  script: scripts/codeintel-scip.sh

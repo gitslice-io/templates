@@ -1,0 +1,81 @@
+# Official first-party reusable template: //gitslice/templates/codeintel-scip-rust
+# Generates and uploads compiler-grade Rust/Cargo SCIP code intelligence via
+# rust-analyzer with CodeIntel v3 early-cutoff skipping and zero user tokens
+# or folder secrets.
+version: 2
+kind: template
+description: Generate and upload a Rust/Cargo SCIP code intelligence index via rust-analyzer (early-cutoff skip, zero user tokens)
+inputs:
+  slice:
+    type: string
+    description: Optional target slice (account/slice); leave empty to auto-resolve from the workflow's folder
+    default: ""
+    pattern: "^(|[A-Za-z0-9_-]+[/:][A-Za-z0-9_-]+)$"
+  workdir:
+    type: string
+    description: Relative working directory within the checked-out folder containing Cargo.toml
+    default: "."
+  path_prefix:
+    type: string
+    description: Optional sub-root path prefix within the slice for monorepo subprojects (defaults to folder or workdir)
+    default: ""
+  full_index:
+    type: boolean
+    description: Force a full Rust SCIP rebuild instead of skipping unchanged or body-only commits
+    default: "false"
+  setup_command:
+    type: string
+    description: Optional shell command to run before indexing (e.g. codegen, env setup, or cargo fetch)
+    default: ""
+  rust_analyzer_args:
+    type: string
+    description: Optional extra space-separated flags passed to rust-analyzer scip
+    default: ""
+  indexer_version:
+    type: string
+    description: rust-analyzer GitHub release tag to download if not already in PATH (e.g. 2026-12-14 or latest)
+    default: "2026-12-14"
+    pattern: "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"
+  server_addr:
+    type: string
+    description: Gitslice server address (only used when invoked outside a Gitslice workflow run)
+    default: api.gitslice.io:443
+  gs_bin:
+    type: string
+    description: Optional path to a gs CLI binary (only used when invoked outside a Gitslice workflow run)
+    default: ""
+outputs:
+  index_id:
+    description: Staged or uploaded SCIP index ID
+  slice:
+    description: Resolved target slice handle
+  commit_id:
+    description: Indexed commit ID
+  indexer_name:
+    description: SCIP indexer name
+  document_count:
+    description: Number of indexed documents
+  symbol_count:
+    description: Number of indexed symbols
+  occurrence_count:
+    description: Number of indexed symbol occurrences
+  mode:
+    description: Execution mode (full, delete_only, or noop)
+egress: direct
+capabilities: [codeintel_publish]
+timeout: 15m
+retry:
+  max_attempts: 2
+  on: [infra, network]
+  idempotency: reconcile
+  allow_side_effects: true
+runs_on: pool
+bash:
+  container:
+    image: rust:1-bookworm
+    memory: 12g
+  checkout: folder
+  caches:
+    - key: "codeintel-scip-rust-tool-v1"
+      paths: [".rust-analyzer-cache"]
+  script: scripts/codeintel-scip-rust.sh

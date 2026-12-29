@@ -1,0 +1,39 @@
+# Official first-party reusable template: //gitslice/templates/slack-notify
+version: 2
+kind: template
+description: Post a formatted Slack notification for push, changeset, tag, check, or workflow events using a sealed Incoming Webhook path
+inputs:
+  message:
+    type: string
+    description: Optional headline or custom message; defaults to an automatic summary of the Gitslice event
+  status:
+    type: choice
+    description: Visual status badge and attachment color
+    options: [info, success, warning, failure]
+    default: info
+  title:
+    type: string
+    description: Optional bold header title above the message
+  link_url:
+    type: string
+    description: Optional URL button (https://) to include in the Slack message; defaults to the changeset or slice URL
+  link_label:
+    type: string
+    description: Label for the URL button
+    default: Open in Gitslice
+  mention:
+    type: string
+    description: Optional Slack mention prefix such as <!here>, <!channel>, or <@U12345>
+  include_files:
+    type: boolean
+    description: Include up to 10 changed file paths from the event when available
+    default: false
+outputs:
+  delivered:
+    description: Whether Slack accepted the webhook payload
+secrets: [SLACK_WEBHOOK_PATH]
+network: [hooks.slack.com]
+timeout: 1m
+runs_on: hosted
+worker:
+  entry: workers/slack-notify.js
