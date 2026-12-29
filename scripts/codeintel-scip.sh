@@ -803,13 +803,52 @@ case "$INDEXER" in
       done
     }
 
-    echo "== installing ${GO_SCIP_PKG}@${GO_SCIP_VER}"
-    if [ -n "$GO_INSTALL_TOOLCHAIN" ]; then
-      run_go_download_with_retry "go install ${GO_SCIP_PKG}@${GO_SCIP_VER}" \
-        env GOBIN="$TMP_DIR/bin" GOTOOLCHAIN="$GO_INSTALL_TOOLCHAIN" go install "${GO_SCIP_PKG}@${GO_SCIP_VER}"
-    else
-      run_go_download_with_retry "go install ${GO_SCIP_PKG}@${GO_SCIP_VER}" \
-        env GOBIN="$TMP_DIR/bin" go install "${GO_SCIP_PKG}@${GO_SCIP_VER}"
+    GO_CACHE_DIR="${CODEINTEL_GO_CACHE_DIR:-}"
+    if [ -z "$GO_CACHE_DIR" ]; then
+      if [ -d "/home/runner/.cache/codeintel-scip-go" ] && [ -w "/home/runner/.cache/codeintel-scip-go" ]; then
+        GO_CACHE_DIR="/home/runner/.cache/codeintel-scip-go"
+      elif [ "${HOME:-}" = "/home/runner" ] && [ -d "/home/runner" ] && [ -w "/home/runner" ]; then
+        GO_CACHE_DIR="/home/runner/.cache/codeintel-scip-go"
+      fi
+    fi
+
+    SCIP_GO_BIN=""
+    GO_CACHE_KEY="${GO_SCIP_PKG}@${GO_SCIP_VER}"
+    if [ -n "$GO_CACHE_DIR" ]; then
+      mkdir -p "$GO_CACHE_DIR"
+      GO_VER_FILE="$GO_CACHE_DIR/.version"
+      CACHED_GO_KEY=""
+      [ -f "$GO_VER_FILE" ] && CACHED_GO_KEY="$(cat "$GO_VER_FILE" 2>/dev/null || true)"
+      if [ -x "$GO_CACHE_DIR/scip-go" ] && [ -n "$CACHED_GO_KEY" ] && { [ "$CACHED_GO_KEY" = "$GO_CACHE_KEY" ] || [ "$GO_SCIP_VER" = "latest" ]; }; then
+        echo "== reusing cached ${CACHED_GO_KEY} from ${GO_CACHE_DIR}"
+        SCIP_GO_BIN="$GO_CACHE_DIR/scip-go"
+      else
+        echo "== installing ${GO_SCIP_PKG}@${GO_SCIP_VER} into ${GO_CACHE_DIR}"
+        rm -f "$GO_CACHE_DIR/scip-go" "$GO_VER_FILE"
+        if [ -n "$GO_INSTALL_TOOLCHAIN" ]; then
+          run_go_download_with_retry "go install ${GO_SCIP_PKG}@${GO_SCIP_VER}" \
+            env GOBIN="$GO_CACHE_DIR" GOTOOLCHAIN="$GO_INSTALL_TOOLCHAIN" go install "${GO_SCIP_PKG}@${GO_SCIP_VER}"
+        else
+          run_go_download_with_retry "go install ${GO_SCIP_PKG}@${GO_SCIP_VER}" \
+            env GOBIN="$GO_CACHE_DIR" go install "${GO_SCIP_PKG}@${GO_SCIP_VER}"
+        fi
+        if [ -x "$GO_CACHE_DIR/scip-go" ]; then
+          printf '%s\n' "$GO_CACHE_KEY" > "$GO_VER_FILE"
+          SCIP_GO_BIN="$GO_CACHE_DIR/scip-go"
+        fi
+      fi
+    fi
+
+    if [ -z "$SCIP_GO_BIN" ]; then
+      echo "== installing ${GO_SCIP_PKG}@${GO_SCIP_VER}"
+      if [ -n "$GO_INSTALL_TOOLCHAIN" ]; then
+        run_go_download_with_retry "go install ${GO_SCIP_PKG}@${GO_SCIP_VER}" \
+          env GOBIN="$TMP_DIR/bin" GOTOOLCHAIN="$GO_INSTALL_TOOLCHAIN" go install "${GO_SCIP_PKG}@${GO_SCIP_VER}"
+      else
+        run_go_download_with_retry "go install ${GO_SCIP_PKG}@${GO_SCIP_VER}" \
+          env GOBIN="$TMP_DIR/bin" go install "${GO_SCIP_PKG}@${GO_SCIP_VER}"
+      fi
+      SCIP_GO_BIN="$TMP_DIR/bin/scip-go"
     fi
 
     write_scip_merge_go() {
@@ -1064,7 +1103,7 @@ GOMERGE
           if [ -f go.mod ]; then
             run_go_download_with_retry "go mod download (${mod_rel})" env GOWORK=off go mod download
           fi
-          GOWORK=off "$TMP_DIR/bin/scip-go" --output "$mod_scip" "${EXTRA_ARGS[@]}"
+          GOWORK=off "$SCIP_GO_BIN" --output "$mod_scip" "${EXTRA_ARGS[@]}"
         )
         if [ -s "$mod_scip" ]; then
           prefix="$mod_rel"
@@ -1079,7 +1118,7 @@ GOMERGE
       if [ -f go.mod ]; then
         run_go_download_with_retry "go mod download" env GOWORK=off go mod download
       fi
-      GOWORK=off "$TMP_DIR/bin/scip-go" --output "$SCIP_OUT" "${EXTRA_ARGS[@]}"
+      GOWORK=off "$SCIP_GO_BIN" --output "$SCIP_OUT" "${EXTRA_ARGS[@]}"
     fi
     ;;
 

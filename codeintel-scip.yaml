@@ -70,9 +70,19 @@ outputs:
 network: [proxy.golang.org, sum.golang.org, storage.googleapis.com]
 capabilities: [codeintel_publish]
 timeout: 15m
+retry:
+  max_attempts: 2
+  on: [infra, network]
 runs_on: hosted
 bash:
   runtime: go
   size: standard-1
   checkout: folder
+  caches:
+    - key: "codeintel-scip-go-tool-v1"
+      paths: ["/home/runner/.cache/codeintel-scip-go"]
+    - key: "codeintel-scip-go-mod-v1"
+      paths: ["/home/runner/go/pkg/mod"]
+    - key: "codeintel-scip-go-build-v1"
+      paths: ["/home/runner/.cache/go-build"]
   script: scripts/codeintel-scip.sh

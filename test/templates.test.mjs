@@ -3360,6 +3360,107 @@ printf 'fake-jvm-scip' > "$out"
   }
 });
 
+test("codeintel-scip.yaml declares Go tool/mod/build caches and codeintel-scip.sh reuses cached scip-go binary", async () => {
+  const goTemplatePath = fileURLToPath(new URL("../codeintel-scip.yaml", import.meta.url));
+  const goYaml = readFileSync(goTemplatePath, "utf8");
+  assert.match(goYaml, /key:\s*"codeintel-scip-go-tool-v1"/);
+  assert.match(goYaml, /\/home\/runner\/\.cache\/codeintel-scip-go/);
+  assert.match(goYaml, /key:\s*"codeintel-scip-go-mod-v1"/);
+  assert.match(goYaml, /\/home\/runner\/go\/pkg\/mod/);
+  assert.match(goYaml, /key:\s*"codeintel-scip-go-build-v1"/);
+  assert.match(goYaml, /\/home\/runner\/\.cache\/go-build/);
+
+  const dir = mkdtempSync(join(tmpdir(), "gs-scip-go-cache-"));
+  const bridgeServer = await startMockHttpServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id: "ci_go_cache_1", slice: "acme/goapp", commit_id: "sha256:4444" }));
+    });
+  });
+
+  try {
+    const binDir = join(dir, "bin");
+    const cacheDir = join(dir, "go-tool-cache");
+    mkdirSync(binDir);
+    mkdirSync(cacheDir);
+    const goLog = join(dir, "go-calls.log");
+
+    writeFileSync(
+      join(binDir, "go"),
+      `#!/usr/bin/env bash
+if [ "$1" = "env" ] && [ "$2" = "GOVERSION" ]; then
+  echo "go1.24.13"
+  exit 0
+fi
+echo "ARGS=$* GOBIN=\${GOBIN:-}" >> "${goLog}"
+if [ "$1" = "install" ]; then
+  mkdir -p "$GOBIN"
+  cat > "$GOBIN/scip-go" <<'SCIPGO'
+#!/usr/bin/env bash
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--output" ]; then
+    out="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+printf 'MOCK_CACHED_SCIP_GO' > "$out"
+SCIPGO
+  chmod +x "$GOBIN/scip-go"
+  exit 0
+fi
+exit 1
+`,
+    );
+    chmodSync(join(binDir, "go"), 0o755);
+
+    const runWith = async (extraEnv = {}) => {
+      const env = {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        GITSLICE_BRIDGE_URL: bridgeServer.baseUrl,
+        INPUT_INDEXER: "go",
+        INPUT_SLICE: "acme/goapp",
+        CODEINTEL_GO_CACHE_DIR: cacheDir,
+        ...extraEnv,
+      };
+      delete env.GOTOOLCHAIN;
+      return runBashAsync(codeintelScriptPath, { cwd: dir, env });
+    };
+
+    // 1. Cold run installs scip-go into cacheDir and records module@version.
+    const coldRes = await runWith();
+    assert.equal(coldRes.status, 0, coldRes.stderr + coldRes.stdout);
+    assert.equal(
+      readFileSync(join(cacheDir, ".version"), "utf8").trim(),
+      "github.com/sourcegraph/scip-go/cmd/scip-go@v0.1.26",
+    );
+    assert.match(readFileSync(goLog, "utf8"), /ARGS=install github\.com\/sourcegraph\/scip-go\/cmd\/scip-go@v0\.1\.26/);
+
+    // 2. Warm run reuses cached scip-go with ZERO go install calls.
+    writeFileSync(goLog, "");
+    const warmRes = await runWith();
+    assert.equal(warmRes.status, 0, warmRes.stderr + warmRes.stdout);
+    assert.match(warmRes.stdout, /reusing cached github\.com\/sourcegraph\/scip-go\/cmd\/scip-go@v0\.1\.26/);
+    assert.equal(readFileSync(goLog, "utf8").trim(), "", "expected zero go install calls on warm cache hit");
+
+    // 3. Version change invalidates cache and reinstalls requested version.
+    const upgradeRes = await runWith({ INPUT_INDEXER_VERSION: "v0.1.25" });
+    assert.equal(upgradeRes.status, 0, upgradeRes.stderr + upgradeRes.stdout);
+    assert.equal(
+      readFileSync(join(cacheDir, ".version"), "utf8").trim(),
+      "github.com/sourcegraph/scip-go/cmd/scip-go@v0.1.25",
+    );
+    assert.match(readFileSync(goLog, "utf8"), /ARGS=install github\.com\/sourcegraph\/scip-go\/cmd\/scip-go@v0\.1\.25/);
+  } finally {
+    await bridgeServer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 
 
 
