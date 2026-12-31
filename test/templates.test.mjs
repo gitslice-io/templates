@@ -3461,6 +3461,127 @@ exit 1
   }
 });
 
+test("codeintel-scip.sh falls back to writable GOCACHE/GOMODCACHE and reuses read-only cached scip-go binary", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gs-scip-go-ro-cache-"));
+  const bridgeServer = await startMockHttpServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id: "ci_go_ro_1", slice: "acme/goapp", commit_id: "sha256:5555" }));
+    });
+  });
+
+  const roGoBuild = join(dir, "ro-go-build");
+  const roGoBuildBucket = join(roGoBuild, "00");
+  const roGoMod = join(dir, "ro-go-mod");
+  const roToolCache = join(dir, "ro-tool-cache");
+  try {
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir);
+    mkdirSync(roGoBuildBucket, { recursive: true });
+    mkdirSync(join(roGoMod, "cache", "download"), { recursive: true });
+    mkdirSync(roToolCache);
+
+    const envLog = join(dir, "scip-env.log");
+    writeFileSync(
+      join(roToolCache, "scip-go"),
+      `#!/usr/bin/env bash
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--output" ]; then
+    out="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+printf 'GOCACHE=%s\nGOMODCACHE=%s\n' "\${GOCACHE:-}" "\${GOMODCACHE:-}" > "${envLog}"
+printf 'MOCK_RO_SCIP_GO' > "$out"
+`,
+    );
+    chmodSync(join(roToolCache, "scip-go"), 0o755);
+    writeFileSync(join(roToolCache, ".version"), "github.com/sourcegraph/scip-go/cmd/scip-go@v0.1.26\n");
+
+    writeFileSync(
+      join(binDir, "go"),
+      `#!/usr/bin/env bash
+if [ "$1" = "env" ] && [ "$2" = "GOVERSION" ]; then
+  echo "go1.24.13"
+  exit 0
+fi
+if [ "$1" = "install" ]; then
+  mkdir -p "$GOBIN"
+  cat > "$GOBIN/scip-go" <<'SCIPGO'
+#!/usr/bin/env bash
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--output" ]; then
+    out="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+printf 'MOCK_FALLBACK_INSTALL_SCIP_GO' > "$out"
+SCIPGO
+  chmod +x "$GOBIN/scip-go"
+  exit 0
+fi
+exit 1
+`,
+    );
+    chmodSync(join(binDir, "go"), 0o755);
+
+    // Simulate root-owned 0755 cache dirs (read+exec, not writable by runner).
+    chmodSync(roGoBuildBucket, 0o555);
+    chmodSync(roGoBuild, 0o555);
+    chmodSync(join(roGoMod, "cache", "download"), 0o555);
+    chmodSync(join(roGoMod, "cache"), 0o555);
+    chmodSync(roGoMod, 0o555);
+    chmodSync(roToolCache, 0o555);
+
+    const runWith = async (extraEnv = {}) => {
+      const env = {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        GITSLICE_BRIDGE_URL: bridgeServer.baseUrl,
+        INPUT_INDEXER: "go",
+        INPUT_SLICE: "acme/goapp",
+        CODEINTEL_GO_CACHE_DIR: roToolCache,
+        GOCACHE: roGoBuild,
+        GOMODCACHE: roGoMod,
+        ...extraEnv,
+      };
+      delete env.GOTOOLCHAIN;
+      return runBashAsync(codeintelScriptPath, { cwd: dir, env });
+    };
+
+    // 1. Matching cached scip-go in read-only dir is reused, while unwritable
+    //    GOCACHE and GOMODCACHE fall back to writable temp directories.
+    const res1 = await runWith();
+    assert.equal(res1.status, 0, res1.stderr + res1.stdout);
+    assert.match(res1.stdout, /reusing cached github\.com\/sourcegraph\/scip-go\/cmd\/scip-go@v0\.1\.26/);
+    assert.match(res1.stdout, /Go build cache .* is not writable; using fallback/);
+    assert.match(res1.stdout, /Go module cache .* is not writable; using fallback/);
+    const envLines = readFileSync(envLog, "utf8");
+    assert.doesNotMatch(envLines, new RegExp(`GOCACHE=${roGoBuild.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.doesNotMatch(envLines, new RegExp(`GOMODCACHE=${roGoMod.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.match(envLines, /GOCACHE=.+\/go-build/);
+    assert.match(envLines, /GOMODCACHE=.+\/go-mod/);
+
+    // 2. Version mismatch with read-only tool cache dir falls back cleanly to TMP_DIR/bin.
+    const res2 = await runWith({ INPUT_INDEXER_VERSION: "v0.1.25" });
+    assert.equal(res2.status, 0, res2.stderr + res2.stdout);
+    assert.match(res2.stdout, /installing github\.com\/sourcegraph\/scip-go\/cmd\/scip-go@v0\.1\.25/);
+  } finally {
+    for (const p of [roGoBuild, roGoBuildBucket, roGoMod, join(roGoMod, "cache"), join(roGoMod, "cache", "download"), roToolCache]) {
+      try { chmodSync(p, 0o755); } catch {}
+    }
+    await bridgeServer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 
 
 

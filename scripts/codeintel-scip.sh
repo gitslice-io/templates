@@ -104,7 +104,8 @@ cleanup_temp() {
   for f in "${GENERATED_CFGS[@]:-}"; do
     [ -n "$f" ] && rm -f "$f"
   done
-  rm -rf "$TMP_DIR"
+  [ -d "$TMP_DIR/go-mod" ] && chmod -R u+w "$TMP_DIR/go-mod" 2>/dev/null || true
+  rm -rf "$TMP_DIR" 2>/dev/null || true
 }
 trap cleanup_temp EXIT
 mkdir -p "$TMP_DIR/bin"
@@ -803,9 +804,76 @@ case "$INDEXER" in
       done
     }
 
+    # Verify Go's build cache (GOCACHE) and module cache (GOMODCACHE) are
+    # actually writable before invoking go / scip-go. Hosted container runtimes
+    # that restore absolute cache directories as root:root (0755) leave GOCACHE
+    # unwritable for the unprivileged runner user, causing `go list -e` inside
+    # scip-go to emit permission-denied package errors with nil Module (which
+    # panics with "Should not be possible to have nil module for userland
+    # package") and blocking `go mod download`.
+    EFFECTIVE_GOCACHE="${GOCACHE:-}"
+    if [ -z "$EFFECTIVE_GOCACHE" ] && [ -n "${HOME:-}" ]; then
+      EFFECTIVE_GOCACHE="${XDG_CACHE_HOME:-${HOME}/.cache}/go-build"
+    fi
+    if [ -n "$EFFECTIVE_GOCACHE" ]; then
+      GOCACHE_WRITABLE=1
+      if [ -d "$EFFECTIVE_GOCACHE" ]; then
+        if [ ! -w "$EFFECTIVE_GOCACHE" ]; then
+          GOCACHE_WRITABLE=0
+        else
+          for sub in "$EFFECTIVE_GOCACHE"/*; do
+            if [ -d "$sub" ] && [ ! -w "$sub" ]; then
+              GOCACHE_WRITABLE=0
+              break
+            fi
+          done
+        fi
+      elif ! mkdir -p "$EFFECTIVE_GOCACHE" 2>/dev/null; then
+        GOCACHE_WRITABLE=0
+      fi
+      if [ "$GOCACHE_WRITABLE" -eq 0 ]; then
+        export GOCACHE="$TMP_DIR/go-build"
+        mkdir -p "$GOCACHE"
+        echo "== Go build cache ${EFFECTIVE_GOCACHE} is not writable; using fallback ${GOCACHE}"
+      fi
+    fi
+
+    EFFECTIVE_GOMODCACHE="${GOMODCACHE:-}"
+    if [ -z "$EFFECTIVE_GOMODCACHE" ]; then
+      FIRST_GOPATH="${GOPATH:-}"
+      FIRST_GOPATH="${FIRST_GOPATH%%:*}"
+      if [ -n "$FIRST_GOPATH" ]; then
+        EFFECTIVE_GOMODCACHE="${FIRST_GOPATH}/pkg/mod"
+      elif [ -n "${HOME:-}" ]; then
+        EFFECTIVE_GOMODCACHE="${HOME}/go/pkg/mod"
+      fi
+    fi
+    if [ -n "$EFFECTIVE_GOMODCACHE" ]; then
+      GOMODCACHE_WRITABLE=1
+      if [ -d "$EFFECTIVE_GOMODCACHE" ]; then
+        if [ ! -w "$EFFECTIVE_GOMODCACHE" ]; then
+          GOMODCACHE_WRITABLE=0
+        else
+          for mod_sub in "$EFFECTIVE_GOMODCACHE/cache" "$EFFECTIVE_GOMODCACHE/cache/download"; do
+            if [ -d "$mod_sub" ] && [ ! -w "$mod_sub" ]; then
+              GOMODCACHE_WRITABLE=0
+              break
+            fi
+          done
+        fi
+      elif ! mkdir -p "$EFFECTIVE_GOMODCACHE" 2>/dev/null; then
+        GOMODCACHE_WRITABLE=0
+      fi
+      if [ "$GOMODCACHE_WRITABLE" -eq 0 ]; then
+        export GOMODCACHE="$TMP_DIR/go-mod"
+        mkdir -p "$GOMODCACHE"
+        echo "== Go module cache ${EFFECTIVE_GOMODCACHE} is not writable; using fallback ${GOMODCACHE}"
+      fi
+    fi
+
     GO_CACHE_DIR="${CODEINTEL_GO_CACHE_DIR:-}"
     if [ -z "$GO_CACHE_DIR" ]; then
-      if [ -d "/home/runner/.cache/codeintel-scip-go" ] && [ -w "/home/runner/.cache/codeintel-scip-go" ]; then
+      if [ -d "/home/runner/.cache/codeintel-scip-go" ]; then
         GO_CACHE_DIR="/home/runner/.cache/codeintel-scip-go"
       elif [ "${HOME:-}" = "/home/runner" ] && [ -d "/home/runner" ] && [ -w "/home/runner" ]; then
         GO_CACHE_DIR="/home/runner/.cache/codeintel-scip-go"
@@ -815,14 +883,13 @@ case "$INDEXER" in
     SCIP_GO_BIN=""
     GO_CACHE_KEY="${GO_SCIP_PKG}@${GO_SCIP_VER}"
     if [ -n "$GO_CACHE_DIR" ]; then
-      mkdir -p "$GO_CACHE_DIR"
       GO_VER_FILE="$GO_CACHE_DIR/.version"
       CACHED_GO_KEY=""
       [ -f "$GO_VER_FILE" ] && CACHED_GO_KEY="$(cat "$GO_VER_FILE" 2>/dev/null || true)"
       if [ -x "$GO_CACHE_DIR/scip-go" ] && [ -n "$CACHED_GO_KEY" ] && { [ "$CACHED_GO_KEY" = "$GO_CACHE_KEY" ] || [ "$GO_SCIP_VER" = "latest" ]; }; then
         echo "== reusing cached ${CACHED_GO_KEY} from ${GO_CACHE_DIR}"
         SCIP_GO_BIN="$GO_CACHE_DIR/scip-go"
-      else
+      elif mkdir -p "$GO_CACHE_DIR" 2>/dev/null && [ -w "$GO_CACHE_DIR" ]; then
         echo "== installing ${GO_SCIP_PKG}@${GO_SCIP_VER} into ${GO_CACHE_DIR}"
         rm -f "$GO_CACHE_DIR/scip-go" "$GO_VER_FILE"
         if [ -n "$GO_INSTALL_TOOLCHAIN" ]; then
